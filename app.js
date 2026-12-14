@@ -321,7 +321,7 @@ function render() {
 }
 let lastPath = null;
 window.addEventListener('hashchange', () => {
-  const p = route().path; if (p !== lastPath) { ui.draft = null; ui.editGolfer = null; }
+  const p = route().path; if (p !== lastPath) { ui.draft = null; ui.editGolfer = null; ui.hcpAsk = null; }
   lastPath = p; render(); window.scrollTo(0, 0); $('#app').focus({ preventScroll: true });
 });
 
@@ -696,11 +696,71 @@ function golferForm(x) {
       ${x ? `<span class="spacer"></span><button type="button" class="btn" onclick="toggleActive('${x.id}')">${x.active === false ? 'Make active' : 'Make inactive'}</button><button type="button" class="btn danger" onclick="deleteGolfer('${x.id}')">${icon('trash')}Delete golfer</button>` : ''}</div>
   </form>`;
 }
+// Finished matches a golfer played in (their handicap is locked into each one)
+const finishedWith = id => S.matches.filter(m => m.done && m.teams.some(t => t.players.some(p => p.gid === id)));
 window.saveGolfer = (e, id) => {
   e.preventDefault(); const f = new FormData(e.target); const name = String(f.get('name')).trim(), hcp = parseFloat(f.get('hcp'));
   if (!name || isNaN(hcp)) return;
   ui.editGolfer = null;
+  const x = id && G(id);
+  if (x && Number(x.hcp) !== hcp && finishedWith(id).length) { ui.hcpAsk = { id, name, hcp, from: Number(x.hcp) }; render(); return; }
   commit(st => { if (id) { const x = st.golfers.find(g => g.id === id); x.name = name; x.hcp = hcp; } else st.golfers.push({ id: uid('g'), name, hcp, active: true, manual: [] }); }, id ? 'Saved' : 'Golfer added');
+};
+/* Handicap change for a golfer with finished rounds.
+   'future': finished matches keep the handicap they were scored with.
+   'all':    finished matches are rescored with the new handicap, which can change past
+             results, league weeks and standings. */
+function hcpAskCard() {
+  const a = ui.hcpAsk, ms = finishedWith(a.id), lg = ms.filter(m => m.leagueId).length;
+  return `<div class="card stack" style="gap:12px;margin-bottom:16px;border-color:var(--line2)" role="dialog" aria-labelledby="hcpq">
+    <h3 id="hcpq">Change ${esc(a.name)}'s handicap from ${fmt(a.from)} to ${fmt(a.hcp)}</h3>
+    <p class="small sub">${esc(a.name)} has ${ms.length} finished round${ms.length === 1 ? '' : 's'}${lg ? `, ${lg} of them league week${lg === 1 ? '' : 's'}` : ''}. Which rounds should use the new handicap?</p>
+    <div class="opts">
+      <button type="button" class="opt" onclick="applyHcp('future')"><b>Future rounds only</b><span>Finished rounds keep the handicap they were scored with. Past results and standings stay the same</span></button>
+      <button type="button" class="opt" onclick="applyHcp('all')"><b>All rounds, including past ones</b><span>Rescores every finished round with ${fmt(a.hcp)}. Past results${lg ? ', league weeks and standings' : ''} can change</span></button>
+    </div>
+    <div><button type="button" class="btn quiet" onclick="ui.hcpAsk=null;render()">Cancel</button></div>
+  </div>`;
+}
+// Weeks scored in the old app saved only the team handicap, and each golfer's handicap
+// for those weeks was filled in later from their current one. Before rescoring, work out
+// the partner's real handicap that week: of the two readings that reproduce the saved team
+// handicap, keep the one that lands on a real handicap (whole or half stroke).
+function altSolve(h, known, rule) {           // other golfer's 9-hole handicap, or null
+  if (rule === '50') { const y = 2 * h - known; return y >= 0 ? y : null; }
+  const hi = (h - .6 * known) / .4, lo = (h - .4 * known) / .6;
+  return hi >= known - 1e-9 ? hi : lo >= 0 && lo <= known + 1e-9 ? lo : null;
+}
+function partnerFromLock(m, t, gid) {
+  const other = t.players.find(p => p.gid !== gid);
+  if (m.format !== 'alt' || t.players.length !== 2 || !other) return null;
+  const f = holeF(m.holes), rec = m.hcps || {}, h = t.hcpLocked, rule = m.rules.altRule;
+  const x = (rec[gid] ?? Number(G(gid)?.hcp) ?? 0) * f, y = (rec[other.gid] ?? Number(G(other.gid)?.hcp) ?? 0) * f;
+  const [lo, hi] = x < y ? [x, y] : [y, x];
+  const now = rule === '50' ? (lo + hi) / 2 : .6 * lo + .4 * hi;
+  if (Math.abs(now - h) < .006) return null;                      // recorded values already match
+  const off = v => { const z = v / f * 2; return Math.abs(z - Math.round(z)); };
+  const xs = altSolve(h, y, rule), ys = altSolve(h, x, rule);      // fix one, solve the other
+  if (xs != null && (ys == null || off(xs) <= off(ys))) return null; // partner's recorded value fits
+  return ys == null ? null : { gid: other.gid, hcp: r2(ys / f) };
+}
+window.applyHcp = scope => {
+  const a = ui.hcpAsk; if (!a) return; ui.hcpAsk = null;
+  commit(st => {
+    const x = st.golfers.find(g => g.id === a.id); x.name = a.name; x.hcp = a.hcp;
+    if (scope !== 'all') return;
+    for (const m of st.matches) {
+      if (!m.done || !m.teams.some(t => t.players.some(p => p.gid === a.id))) continue;
+      m.hcps ||= {};
+      for (const t of m.teams) {
+        if (!t.players.some(p => p.gid === a.id) || t.hcpLocked == null) continue;
+        const partner = partnerFromLock(m, t, a.id);
+        if (partner) m.hcps[partner.gid] = partner.hcp;
+        delete t.hcpLocked;
+      }
+      m.hcps[a.id] = a.hcp;
+    }
+  }, scope === 'all' ? 'Handicap changed for all rounds' : 'Handicap changed for future rounds');
 };
 // Golfers with no matches are removed for good. Golfers who have played stay in those
 // results (so standings and history don't change) but leave the golfer list and pickers.
@@ -728,7 +788,7 @@ function golferView(id) {
   return `${back('#/golfers', 'Golfers')}
   <div class="pagehead"><div><h1>${esc(x.name)}</h1><p class="sub meta">${x.deleted ? 'Deleted · ' : x.active === false ? 'Inactive · ' : ''}Handicap ${fmt(x.hcp)} · ${fmt(x.hcp / 2)} for 9 holes</p></div>
     ${isAdmin() && !x.deleted && ui.editGolfer !== id ? `<button class="btn" onclick="ui.editGolfer='${id}';render()">Edit golfer</button>` : ''}</div>
-  ${ui.editGolfer === id ? golferForm(x) : ''}
+  ${ui.hcpAsk?.id === id ? hcpAskCard() : ui.editGolfer === id ? golferForm(x) : ''}
   <div class="statrow">
     <div class="card stat"><div class="k">Handicap</div><div class="v">${fmt(x.hcp)}</div></div>
     <div class="card stat"><div class="k">Rounds</div><div class="v">${s.rounds}</div></div>
