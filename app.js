@@ -115,9 +115,14 @@ function teamCalc(m, t) {
       if (s.length === 2 && R.altRule === '6040') { h = .6 * s[0] + .4 * s[1]; math = `60% × ${fmt(s[0])} + 40% × ${fmt(s[1])}`; }
       else { h = s.reduce((a, b) => a + b, 0) / s.length; math = s.length === 2 ? `50% × (${fmt(s[0])} + ${fmt(s[1])})` : `average of ${s.map(x => fmt(x)).join(', ')}`; }
     } else if (m.format === 'scramble') {
-      const pc = scramblePct(R, s.length);
-      h = s.reduce((a, x, i) => a + x * (pc[i] || 0) / 100, 0);
-      math = s.map((x, i) => `${pc[i] || 0}% × ${fmt(x)}`).join(' + ');
+      // Short-handed teams (made with the rotation rule) count as full size: one golfer
+      // hits twice each shot, taking turns, so the extra slot is the team's average handicap.
+      const full = m.shortRule === 'rotate' ? Math.max(s.length, ...m.teams.map(x => x.players.length)) : s.length;
+      const avg = s.reduce((a, b) => a + b, 0) / s.length;
+      const padded = [...s, ...Array(full - s.length).fill(avg)].sort((a, b) => a - b);
+      const pc = scramblePct(R, padded.length);
+      h = padded.reduce((a, x, i) => a + x * (pc[i] || 0) / 100, 0);
+      math = padded.map((x, i) => `${pc[i] || 0}% × ${fmt(x)}`).join(' + ') + (full > s.length ? ` (extra shot counted at the team average, ${fmt(avg)})` : '');
     } else {
       h = s[0] * R.stroke / 100; math = `${R.stroke}% × ${fmt(s[0])}`;
     }
@@ -410,6 +415,7 @@ function matchView(id) {
     const teamInput = f.entry === 'team' ? `<div class="row"><label for="tg-${ti}" class="small" style="font-weight:500">${m.format === 'stroke' ? 'Gross' : 'Team gross'}</label><input id="tg-${ti}" class="input score" inputmode="numeric" type="number" min="1" max="200" value="${t.gross ?? ''}" ${locked ? 'disabled' : ''} onchange="setTeamGross('${m.id}',${ti},this.value)"><span class="spacer"></span><span class="small sub">Net</span><span class="cell">${c.net == null ? '—' : fmt(c.net)}</span></div>`
       : `<div class="row"><span class="small sub">Team net</span><span class="spacer"></span><span class="cell">${c.net == null ? '—' : fmt(c.net)}</span></div>`;
     return `<div class="card team"><div class="tname"><h3>${m.format === 'stroke' ? 'Golfer' : 'Team ' + LETTERS[ti]}</h3>${place ? `<span class="tag ${place.place === 1 ? 'ok' : ''}">Place ${place.place}${place.bonus ? ` · bonus −${fmt(place.bonus)}` : ''}</span>` : (c.hcp != null && f.entry === 'team' && m.rules.hcpMode === 'net' ? `<span class="tag">Hcp ${fmt(c.hcp)}</span>` : '')}</div>
+      ${m.format === 'scramble' && m.shortRule === 'rotate' && t.players.length < Math.max(...m.teams.map(x => x.players.length)) ? `<p class="small" style="margin:0"><span class="tag">Short a golfer</span> One of you hits twice on every shot. Take turns each hole</p>` : ''}
       <div>${players}</div><div class="math">${esc(c.math)}</div>${teamInput}</div>`;
   }).join('');
   const allIn = !!ranked;
@@ -462,14 +468,15 @@ function draftTeams(d) {
    worked out with the chosen format's own allowance (and team size), are closest together.
    Uneven teams (2 v 3) work the same way: each team's allowance depends on its size,
    so matching the final team handicaps is what makes the teams even. */
-function teamStrength(format, holes, ids) {
+function teamStrength(format, holes, ids, full) {
   const R = { ...rulesFrom(S.settings), hcpMode: 'net', rounding: 'exact' };
   if (format === 'bestball') return ids.reduce((a, id) => a + (Number(G(id)?.hcp) || 0) * holeF(holes) * R.bestball / 100, 0) / Math.max(ids.length, 1);
-  const m = { format, holes, rules: R, done: false, teams: [] };
+  const m = { format, holes, rules: R, done: false, shortRule: 'rotate', teams: [{ players: Array.from({ length: full || ids.length }, () => ({})) }] };
   return teamCalc(m, { players: ids.map(gid => ({ gid })), gross: null }).hcp;
 }
 function fairCost(format, holes, teams) {
-  const h = teams.map(t => teamStrength(format, holes, t));
+  const full = Math.max(...teams.map(t => t.length));
+  const h = teams.map(t => teamStrength(format, holes, t, full));
   const mean = h.reduce((a, b) => a + b, 0) / h.length;
   return { h, spread: Math.max(...h) - Math.min(...h), cost: (Math.max(...h) - Math.min(...h)) * 1000 + h.reduce((a, x) => a + (x - mean) ** 2, 0) };
 }
@@ -523,13 +530,14 @@ function fairnessLine(d, teams) {
   let note = spread < 0.005 ? 'Dead even' : `${fmt(spread)} stroke${spread === 1 ? '' : 's'} apart`;
   if (d.fairCount > 1) note += ` · ${d.fairCount} equally fair splits, tap Fairest teams again for another`;
   const warn = uneven && d.format === 'bestball' ? '<p class="small err" style="margin-top:4px">In best ball the bigger team has more balls to pick from, so uneven teams favor it. Scramble or alternate shot handle uneven teams better</p>'
-    : uneven ? `<p class="small muted" style="margin-top:4px">The ${Math.max(...sizes)}-golfer team's allowance already accounts for its extra golfer, so matching team handicaps keeps it fair</p>` : '';
+    : uneven && d.format === 'scramble' ? `<p class="small muted" style="margin-top:4px">Short-handed teams hit the same number of shots: one golfer hits twice on every shot, and they take turns each hole. For handicaps, that extra shot counts at the team's average</p>`
+    : uneven ? `<p class="small muted" style="margin-top:4px">Alternate shot is one ball either way, so the bigger team only spreads the shots over more golfers</p>` : '';
   return `<div style="margin-top:4px"><p class="small"><span class="sub">${what}</span> <span class="mono">${h.map(x => fmt(x)).join(' · ')}</span> <span class="muted">· ${note}</span></p>${warn}</div>`;
 }
 function teamPreview(d, rulesObj) {
   const teams = draftTeams(d);
   if (!teams.length) return '';
-  const fake = { format: d.format, holes: d.holes, rules: rulesObj, teams: makeMatchTeams(teams), done: false };
+  const fake = { format: d.format, holes: d.holes, rules: rulesObj, teams: makeMatchTeams(teams), done: false, shortRule: 'rotate' };
   return `<div class="grid2" style="margin-top:12px">${teams.map((t, i) => {
     const c = teamCalc(fake, fake.teams[i]);
     return `<div class="card tight team"><div class="tname"><h3>${d.format === 'stroke' ? 'Golfer' : 'Team ' + LETTERS[i]}</h3>${c.hcp != null && FORMATS[d.format].entry === 'team' && d.hcpMode === 'net' ? `<span class="tag">Hcp ${fmt(c.hcp)}</span>` : ''}</div>
@@ -574,7 +582,7 @@ window.createMatch = () => {
   const d = D(), teams = d.format === 'stroke' ? d.golfers.map(id => [id]) : draftTeams(d);
   if (!teams.length) return toast('Pick golfers first');
   const m = { id: uid('m'), name: d.name.trim() || `Match · ${dateLabel(d.date)}`, date: d.date, format: d.format, holes: d.holes,
-    rules: { ...rulesFrom(S.settings), hcpMode: d.hcpMode }, bonus: d.useBonus ? parseBonus(d.bonus) : [], teams: makeMatchTeams(teams), done: false, created: Date.now() };
+    rules: { ...rulesFrom(S.settings), hcpMode: d.hcpMode }, bonus: d.useBonus ? parseBonus(d.bonus) : [], teams: makeMatchTeams(teams), done: false, shortRule: 'rotate', created: Date.now() };
   ui.draft = null;
   commit(st => { st.matches.push(m); }, 'Match started').then(ok => ok && (location.hash = '#/match/' + m.id));
 };
@@ -627,7 +635,7 @@ window.createLeague = () => {
   const l = { id: uid('l'), name, start: d.date, weeks: d.weeks, format: d.format, size: d.size, holes: d.holes, golferIds: [...d.golfers], pairing: d.format === 'stroke' ? 'rotate' : d.pairing,
     rules: { ...rulesFrom(S.settings), hcpMode: d.hcpMode }, bonus: d.useBonus ? parseBonus(d.bonus) : [], created: Date.now() };
   const weeks = d.format === 'stroke' ? rotation(d.golfers, 1, d.weeks) : d.pairing === 'fixed' ? Array.from({ length: d.weeks }, () => draftTeams(d)) : rotation(d.golfers, d.size, d.weeks);
-  const ms = weeks.map((groups, w) => ({ id: uid('m'), leagueId: l.id, week: w + 1, name: `Week ${w + 1}`, date: addDays(d.date, 7 * w), format: l.format, holes: l.holes, rules: clone(l.rules), bonus: [...l.bonus], teams: makeMatchTeams(groups), done: false }));
+  const ms = weeks.map((groups, w) => ({ id: uid('m'), leagueId: l.id, week: w + 1, name: `Week ${w + 1}`, date: addDays(d.date, 7 * w), format: l.format, holes: l.holes, rules: clone(l.rules), bonus: [...l.bonus], teams: makeMatchTeams(groups), done: false, shortRule: 'rotate' }));
   ui.draft = null;
   commit(st => { st.leagues.push(l); st.matches.push(...ms); }, 'League created').then(ok => ok && (location.hash = '#/league/' + l.id));
 };
@@ -656,7 +664,7 @@ window.addWeek = id => commit(st => {
   const l = st.leagues.find(x => x.id === id); const ms = st.matches.filter(m => m.leagueId === id); const w = ms.length + 1;
   const groups = l.format === 'stroke' ? l.golferIds.map(g => [g]) : l.pairing === 'fixed' && ms[0] ? ms[0].teams.map(t => t.players.map(p => p.for || p.gid)) : rotation(l.golferIds, l.size, 1)[0];
   l.weeks = w;
-  st.matches.push({ id: uid('m'), leagueId: id, week: w, name: `Week ${w}`, date: addDays(l.start, 7 * (w - 1)), format: l.format, holes: l.holes, rules: clone(l.rules), bonus: [...(l.bonus || [])], teams: makeMatchTeams(groups), done: false });
+  st.matches.push({ id: uid('m'), leagueId: id, week: w, name: `Week ${w}`, date: addDays(l.start, 7 * (w - 1)), format: l.format, holes: l.holes, rules: clone(l.rules), bonus: [...(l.bonus || [])], teams: makeMatchTeams(groups), done: false, shortRule: 'rotate' });
 }, 'Week added');
 window.deleteLeague = id => {
   const l = S.leagues.find(x => x.id === id); if (!l) return;
