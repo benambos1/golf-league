@@ -79,7 +79,7 @@ const ui = { draft: null, editGolfer: null, lastSync: null, syncing: false, erro
 
 const G = id => S.golfers.find(x => x.id === id);
 const gname = id => G(id)?.name ?? 'Removed golfer';
-const activeGolfers = () => S.golfers.filter(x => x.active !== false).sort((a, b) => a.name.localeCompare(b.name));
+const activeGolfers = () => S.golfers.filter(x => x.active !== false && !x.deleted).sort((a, b) => a.name.localeCompare(b.name));
 const holeF = holes => holes === 18 ? 1 : 0.5;
 
 // ---------- handicap math ----------
@@ -616,20 +616,20 @@ function golferStats(gid) {
   return { rs, man, rounds: rs.length + man.length, avg9: nine.length ? nine.reduce((a, b) => a + b, 0) / nine.length : null, best9: nine.length ? Math.min(...nine) : null, wins: rs.filter(r => r.place === 1).length };
 }
 function golfers() {
-  const list = [...S.golfers].sort((a, b) => (b.active !== false) - (a.active !== false) || a.name.localeCompare(b.name));
+  const list = S.golfers.filter(x => !x.deleted).sort((a, b) => (b.active !== false) - (a.active !== false) || a.name.localeCompare(b.name));
   return `<div class="pagehead"><div><h1>Golfers</h1><p class="sub meta">Handicaps are 18-hole course handicaps. 9-hole rounds use half</p></div>${isAdmin() ? `<button class="btn primary" onclick="ui.editGolfer='new';render()">${icon('plus')}Add golfer</button>` : ''}</div>
   ${ui.editGolfer === 'new' ? golferForm(null) : ''}
-  <div class="card flush scroll"><table class="card-table"><thead><tr><th>Golfer</th><th class="r">Hcp</th><th class="r">9-hole</th><th class="r">Rounds</th><th class="r">Avg 9</th><th class="r">Wins</th></tr></thead><tbody>
+  ${!list.length ? `<div class="empty"><h3>No golfers yet</h3><p class="small">${isAdmin() ? 'Add everyone who plays, with their 18-hole handicap' : 'An admin adds golfers. Unlock in Settings'}</p>${isAdmin() && ui.editGolfer !== 'new' ? `<div class="row"><button class="btn primary" onclick="ui.editGolfer='new';render()">${icon('plus')}Add golfer</button></div>` : ''}</div>` : `<div class="card flush scroll"><table class="card-table"><thead><tr><th>Golfer</th><th class="r">Hcp</th><th class="r">9-hole</th><th class="r">Rounds</th><th class="r">Avg 9</th><th class="r">Wins</th></tr></thead><tbody>
     ${list.map(x => { const s = golferStats(x.id); return `<tr><td class="who"><a href="#/golfer/${x.id}" style="text-decoration:none">${esc(x.name)}</a>${x.active === false ? '<small>Inactive</small>' : ''}</td><td class="r"><span class="cell">${fmt(x.hcp)}</span></td><td class="r">${fmt(x.hcp / 2)}</td><td class="r">${s.rounds}</td><td class="r">${fmt(s.avg9, 1)}</td><td class="r">${s.wins}</td></tr>`; }).join('')}
-  </tbody></table></div>
-  ${isAdmin() ? '' : `<p class="hint" style="margin-top:12px">Adding golfers and changing handicaps needs the admin password in <a href="#/settings">Settings</a></p>`}`;
+  </tbody></table></div>`}
+  ${isAdmin() || !list.length ? '' : `<p class="hint" style="margin-top:12px">Adding golfers and changing handicaps needs the admin password in <a href="#/settings">Settings</a></p>`}`;
 }
 function golferForm(x) {
   return `<form class="card fields" style="margin-bottom:16px" onsubmit="saveGolfer(event,'${x ? x.id : ''}')">
     <label class="field"><span>Name</span><input class="input" name="name" required autocomplete="off" value="${esc(x?.name ?? '')}"></label>
     <label class="field"><span>Handicap (18 holes)</span><input class="input mono" name="hcp" type="number" step="0.1" min="-10" max="54" required inputmode="decimal" value="${x?.hcp ?? ''}"></label>
     <div class="row" style="grid-column:1/-1"><button class="btn primary">${x ? 'Save' : 'Add golfer'}</button><button type="button" class="btn quiet" onclick="ui.editGolfer=null;render()">Cancel</button>
-      ${x ? `<span class="spacer"></span><button type="button" class="btn" onclick="toggleActive('${x.id}')">${x.active === false ? 'Make active' : 'Make inactive'}</button>` : ''}</div>
+      ${x ? `<span class="spacer"></span><button type="button" class="btn" onclick="toggleActive('${x.id}')">${x.active === false ? 'Make active' : 'Make inactive'}</button><button type="button" class="btn danger" onclick="deleteGolfer('${x.id}')">${icon('trash')}Delete golfer</button>` : ''}</div>
   </form>`;
 }
 window.saveGolfer = (e, id) => {
@@ -637,6 +637,21 @@ window.saveGolfer = (e, id) => {
   if (!name || isNaN(hcp)) return;
   ui.editGolfer = null;
   commit(st => { if (id) { const x = st.golfers.find(g => g.id === id); x.name = name; x.hcp = hcp; } else st.golfers.push({ id: uid('g'), name, hcp, active: true, manual: [] }); }, id ? 'Saved' : 'Golfer added');
+};
+// Golfers with no matches are removed for good. Golfers who have played stay in those
+// results (so standings and history don't change) but leave the golfer list and pickers.
+window.deleteGolfer = id => {
+  const x = G(id); if (!x) return;
+  const played = S.matches.filter(m => m.teams.some(t => t.players.some(p => p.gid === id || p.for === id))).length;
+  const msg = played
+    ? `Delete ${x.name}? They're in ${played} match${played === 1 ? '' : 'es'}. Those results stay as they are, but ${x.name} leaves the golfer list and can't be picked again.`
+    : `Delete ${x.name}? This can't be undone.`;
+  if (!confirm(msg)) return;
+  ui.editGolfer = null;
+  commit(st => {
+    if (played) { const g = st.golfers.find(g => g.id === id); g.deleted = true; g.active = false; }
+    else { st.golfers = st.golfers.filter(g => g.id !== id); st.leagues.forEach(l => { l.golferIds = l.golferIds.filter(g => g !== id); }); }
+  }, `${x.name} deleted`).then(ok => ok && route().path === 'golfer' && (location.hash = '#/golfers'));
 };
 window.toggleActive = id => { ui.editGolfer = null; commit(st => { const x = st.golfers.find(g => g.id === id); x.active = x.active === false; }, 'Saved'); };
 function golferView(id) {
@@ -647,8 +662,8 @@ function golferView(id) {
     ...s.man.map(mm => ({ date: mm.date, what: esc(mm.note || 'Past round'), fmt: 'Entered by admin', holes: mm.holes, gross: mm.gross, net: null, place: '', mid: mm.id }))]
     .sort((a, b) => (b.date || '').localeCompare(a.date || ''));
   return `${back('#/golfers', 'Golfers')}
-  <div class="pagehead"><div><h1>${esc(x.name)}</h1><p class="sub meta">${x.active === false ? 'Inactive · ' : ''}Handicap ${fmt(x.hcp)} · ${fmt(x.hcp / 2)} for 9 holes</p></div>
-    ${isAdmin() && ui.editGolfer !== id ? `<button class="btn" onclick="ui.editGolfer='${id}';render()">Edit golfer</button>` : ''}</div>
+  <div class="pagehead"><div><h1>${esc(x.name)}</h1><p class="sub meta">${x.deleted ? 'Deleted · ' : x.active === false ? 'Inactive · ' : ''}Handicap ${fmt(x.hcp)} · ${fmt(x.hcp / 2)} for 9 holes</p></div>
+    ${isAdmin() && !x.deleted && ui.editGolfer !== id ? `<button class="btn" onclick="ui.editGolfer='${id}';render()">Edit golfer</button>` : ''}</div>
   ${ui.editGolfer === id ? golferForm(x) : ''}
   <div class="statrow">
     <div class="card stat"><div class="k">Handicap</div><div class="v">${fmt(x.hcp)}</div></div>

@@ -1,6 +1,6 @@
 // Network first, so scores and app updates always come from the site.
 // The saved copy is only used when offline. Bump VERSION when adding app files.
-const VERSION = 'golf-league-v5';
+const VERSION = 'golf-league-v6';
 const SHELL = ['./', 'index.html', 'app.js', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png', 'icons/apple-touch-icon.png'];
 
 self.addEventListener('install', e => {
