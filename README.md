@@ -12,7 +12,6 @@ The sim golf league's scoring app (same app as McClurg Golf Sim): a saved list o
   - Scramble: 2 golfers 35/15, 4 golfers 25/20/15/10, 3 golfers 30/20/10 (no official number)
   - Best ball: 85% of each golfer's handicap
   - Stroke play: 95%
-- **Placement bonus** (optional): strokes off net by finish, e.g. 4, 3, 2, 1.
 
 ## Who can change what
 - **Anyone:** start matches and leagues, enter scores, swap in a sub, finish a match.

@@ -55,7 +55,6 @@ const DEFAULT_SETTINGS = {
   scramble: { 2: [35, 15], 3: [30, 20, 10], 4: [25, 20, 15, 10] },
   bestball: 85,
   stroke: 95,
-  bonus: [4, 3, 2, 1],
 };
 const SEED = {
   rev: 0,
@@ -135,7 +134,7 @@ function results(m) {
   const calc = m.teams.map((t, i) => ({ i, t, ...teamCalc(m, t) }));
   if (!calc.length || !calc.every(c => c.complete)) return { calc, ranked: null };
   const ranked = [...calc].sort((a, b) => a.net - b.net);
-  ranked.forEach(c => { c.place = ranked.findIndex(x => x.net === c.net) + 1; c.bonus = (m.bonus || [])[c.place - 1] || 0; c.final = r2(c.net - c.bonus); });
+  ranked.forEach(c => { c.place = ranked.findIndex(x => x.net === c.net) + 1; c.bonus = 0; c.final = c.net; });
   return { calc, ranked };
 }
 const teamLabel = (m, i) => m.format === 'stroke' ? gname(m.teams[i].players[0]?.gid) : 'Team ' + LETTERS[i];
@@ -226,7 +225,7 @@ function fromOldLeague(o) {
   const st = clone(SEED.state);
   st.settings = { ...clone(DEFAULT_SETTINGS), title: o.name || 'Sim Golf League', holes: o.holes || 9, altRule: o.fmt === '50' ? '50' : '6040' };
   st.golfers = [...(o.players || []), ...(o.subs || [])].map(p => ({ id: p.id, name: p.name, hcp: Number(p.hcp) || 0, active: true, manual: [] }));
-  const rules = rulesFrom(st.settings), bonus = [4, 3, 2, 1], start = o.start || today();
+  const rules = rulesFrom(st.settings), bonus = [], start = o.start || today();
   const lg = { id: 'league1', name: o.name || 'Sim Golf League', start, weeks: (o.weeks || []).length, format: 'alt', size: 2, holes: o.holes || 9,
     golferIds: (o.players || []).map(p => p.id), pairing: 'rotate', rules, bonus, created: Date.now() };
   st.leagues = [lg];
@@ -272,7 +271,10 @@ async function load() {
 // Saves run one at a time so quick score entries don't trip over each other.
 let queue = Promise.resolve();
 function commit(mutate, okMsg) { const run = queue.then(() => commitNow(mutate, okMsg)); queue = run.catch(() => { }); return run; }
-async function commitNow(mutate, okMsg) {
+// Placement bonus was removed. Admin saves erase what's left of it from the data.
+function eraseBonus(st) { delete st.settings.bonus; st.leagues.forEach(l => { delete l.bonus; }); st.matches.forEach(m => { delete m.bonus; }); }
+async function commitNow(mutateFn, okMsg) {
+  const mutate = st => { mutateFn(st); if (PASS) eraseBonus(st); };
   const before = clone(S), beforeRev = REV;
   const draft = clone(S); mutate(draft); S = draft; render();
   for (let attempt = 0; attempt < 4; attempt++) {
@@ -383,11 +385,9 @@ function matches() {
 }
 
 function resultsTable(m, ranked) {
-  const hasBonus = ranked.some(c => c.bonus);
-  return `<div class="card flush scroll"><table class="card-table"><thead><tr><th>Place</th><th>${m.format === 'stroke' ? 'Golfer' : 'Team'}</th><th class="r">Gross</th><th class="r">Hcp</th><th class="r">Net</th>${hasBonus ? '<th class="r">Bonus</th>' : ''}<th class="r">Final</th></tr></thead><tbody>
+  return `<div class="card flush scroll"><table class="card-table"><thead><tr><th>Place</th><th>${m.format === 'stroke' ? 'Golfer' : 'Team'}</th><th class="r">Gross</th><th class="r">Hcp</th><th class="r">Net</th></tr></thead><tbody>
     ${ranked.map(c => `<tr><td class="place">${c.place}</td><td class="who">${m.format === 'stroke' ? esc(gname(c.t.players[0].gid)) : `Team ${LETTERS[c.i]}<small>${teamNames(m, c.t)}</small>`}</td>
-      <td class="r">${c.gross}</td><td class="r">${c.hcp == null ? '—' : fmt(c.hcp)}</td><td class="r">${fmt(c.net)}</td>${hasBonus ? `<td class="r">${c.bonus ? '−' + fmt(c.bonus) : '0'}</td>` : ''}
-      <td class="r"><span class="cell ${c.place === 1 ? 'win' : ''}">${fmt(c.final)}</span></td></tr>`).join('')}
+      <td class="r">${c.gross}</td><td class="r">${c.hcp == null ? '—' : fmt(c.hcp)}</td><td class="r"><span class="cell ${c.place === 1 ? 'win' : ''}">${fmt(c.net)}</span></td></tr>`).join('')}
   </tbody></table></div>`;
 }
 function matchView(id) {
@@ -423,7 +423,7 @@ function matchView(id) {
     ? (isAdmin() ? `<button class="btn" onclick="reopenMatch('${m.id}')">Reopen to edit</button>` : `<span class="small muted">Final. An admin can reopen it</span>`)
     : `<button class="btn primary" ${allIn ? '' : 'disabled'} onclick="finishMatch('${m.id}')">${icon('check')}Finish match</button>${allIn ? '' : '<span class="small muted">Enter every score to finish</span>'}`;
   return `${l ? back('#/league/' + l.id, l.name) : back('#/matches', 'Matches')}
-    <div class="pagehead"><div><h1>${esc(l ? 'Week ' + m.week : (m.name || 'Match'))}</h1><p class="sub meta">${esc(dateLabel(m.date, true))} · ${esc(formatLine(m))}${m.bonus?.length ? ' · Placement bonus' : ''}</p></div>
+    <div class="pagehead"><div><h1>${esc(l ? 'Week ' + m.week : (m.name || 'Match'))}</h1><p class="sub meta">${esc(dateLabel(m.date, true))} · ${esc(formatLine(m))}</p></div>
       <div class="row">${locked ? '<span class="tag ok">Final</span>' : ''}</div></div>
     ${ranked ? `<div class="section" style="margin-top:0"><div class="head"><h2>${locked ? 'Results' : 'Standings so far'}</h2></div>${resultsTable(m, ranked)}</div>` : ''}
     <div class="section" ${ranked ? '' : 'style="margin-top:0"'}><div class="head"><h2>Scores</h2><span class="small muted">${esc(f.blurb)}</span></div><div class="grid2">${cards}</div></div>
@@ -455,7 +455,7 @@ window.deleteMatch = id => {
 function freshDraft(kind) {
   const s = S.settings;
   return { kind, name: '', date: today(), format: kind === 'league' ? 'alt' : 'scramble', size: kind === 'league' ? 2 : 2, holes: s.holes, hcpMode: s.hcpMode,
-    golfers: [], assign: {}, useBonus: kind === 'league', bonus: (s.bonus || []).join(', '), weeks: null, pairing: 'rotate' };
+    golfers: [], assign: {},  weeks: null, pairing: 'rotate' };
 }
 const D = () => ui.draft;
 function draftTeams(d) {
@@ -560,8 +560,6 @@ function newMatch() {
         <div class="stack" style="gap:6px"><span class="small" style="font-weight:500">Holes</span>${seg('holes', [[9, '9'], [18, '18']], d.holes)}</div>
         <div class="stack" style="gap:6px"><span class="small" style="font-weight:500">Scoring</span>${seg('hcpMode', [['net', 'Net'], ['gross', 'Gross']], d.hcpMode)}</div>
       </div>
-      <label class="row small" style="gap:8px;cursor:pointer"><input type="checkbox" ${d.useBonus ? 'checked' : ''} onchange="setDraft('useBonus',this.checked)" style="width:20px;height:20px"> Placement bonus <span class="muted">(strokes off net for 1st, 2nd, 3rd…)</span></label>
-      ${d.useBonus ? `<label class="field" style="max-width:240px"><span>Bonus strokes by place</span><input class="input mono" value="${esc(d.bonus)}" oninput="ui.draft.bonus=this.value"></label>` : ''}
     </div>
     <div class="card stack" style="gap:12px">
       <div class="row"><h2>${d.format === 'stroke' ? 'Lineup' : 'Teams'}</h2><span class="spacer"></span>
@@ -582,7 +580,7 @@ window.createMatch = () => {
   const d = D(), teams = d.format === 'stroke' ? d.golfers.map(id => [id]) : draftTeams(d);
   if (!teams.length) return toast('Pick golfers first');
   const m = { id: uid('m'), name: d.name.trim() || `Match · ${dateLabel(d.date)}`, date: d.date, format: d.format, holes: d.holes,
-    rules: { ...rulesFrom(S.settings), hcpMode: d.hcpMode }, bonus: d.useBonus ? parseBonus(d.bonus) : [], teams: makeMatchTeams(teams), done: false, shortRule: 'rotate', created: Date.now() };
+    rules: { ...rulesFrom(S.settings), hcpMode: d.hcpMode }, bonus: [], teams: makeMatchTeams(teams), done: false, shortRule: 'rotate', created: Date.now() };
   ui.draft = null;
   commit(st => { st.matches.push(m); }, 'Match started').then(ok => ok && (location.hash = '#/match/' + m.id));
 };
@@ -617,8 +615,6 @@ function newLeague() {
         <div class="stack" style="gap:6px"><span class="small" style="font-weight:500">Holes</span>${seg('holes', [[9, '9'], [18, '18']], d.holes)}</div>
         <div class="stack" style="gap:6px"><span class="small" style="font-weight:500">Scoring</span>${seg('hcpMode', [['net', 'Net'], ['gross', 'Gross']], d.hcpMode)}</div>
       </div>
-      <label class="row small" style="gap:8px;cursor:pointer"><input type="checkbox" ${d.useBonus ? 'checked' : ''} onchange="setDraft('useBonus',this.checked)" style="width:20px;height:20px"> Placement bonus each week <span class="muted">(strokes off net by finish)</span></label>
-      ${d.useBonus ? `<label class="field" style="max-width:240px"><span>Bonus strokes by place</span><input class="input mono" value="${esc(d.bonus)}" oninput="ui.draft.bonus=this.value"></label>` : ''}
     </div>
     ${d.format === 'stroke' ? '' : `<div class="card stack" style="gap:16px"><h2>Teams</h2>
       ${seg('pairing', [['rotate', 'New partners each week'], ['fixed', 'Same teams all season']], d.pairing)}
@@ -633,9 +629,9 @@ window.createLeague = () => {
   const d = D(); if (d.golfers.length < 2) return;
   const name = d.name.trim() || `League · ${dateLabel(d.date)}`;
   const l = { id: uid('l'), name, start: d.date, weeks: d.weeks, format: d.format, size: d.size, holes: d.holes, golferIds: [...d.golfers], pairing: d.format === 'stroke' ? 'rotate' : d.pairing,
-    rules: { ...rulesFrom(S.settings), hcpMode: d.hcpMode }, bonus: d.useBonus ? parseBonus(d.bonus) : [], created: Date.now() };
+    rules: { ...rulesFrom(S.settings), hcpMode: d.hcpMode }, bonus: [], created: Date.now() };
   const weeks = d.format === 'stroke' ? rotation(d.golfers, 1, d.weeks) : d.pairing === 'fixed' ? Array.from({ length: d.weeks }, () => draftTeams(d)) : rotation(d.golfers, d.size, d.weeks);
-  const ms = weeks.map((groups, w) => ({ id: uid('m'), leagueId: l.id, week: w + 1, name: `Week ${w + 1}`, date: addDays(d.date, 7 * w), format: l.format, holes: l.holes, rules: clone(l.rules), bonus: [...l.bonus], teams: makeMatchTeams(groups), done: false, shortRule: 'rotate' }));
+  const ms = weeks.map((groups, w) => ({ id: uid('m'), leagueId: l.id, week: w + 1, name: `Week ${w + 1}`, date: addDays(d.date, 7 * w), format: l.format, holes: l.holes, rules: clone(l.rules), bonus: [], teams: makeMatchTeams(groups), done: false, shortRule: 'rotate' }));
   ui.draft = null;
   commit(st => { st.leagues.push(l); st.matches.push(...ms); }, 'League created').then(ok => ok && (location.hash = '#/league/' + l.id));
 };
@@ -643,14 +639,14 @@ function leagueView(id) {
   const l = S.leagues.find(x => x.id === id);
   if (!l) return `${back('#/leagues', 'Leagues')}<div class="empty"><h3>League not found</h3></div>`;
   const ms = S.matches.filter(m => m.leagueId === l.id).sort((a, b) => a.week - b.week), done = ms.filter(m => m.done).length;
-  const { members, subs } = standings(l), hasBonus = l.bonus?.length;
-  const tbl = (rows, withMissing) => `<div class="card flush scroll"><table class="card-table"><thead><tr><th>#</th><th>Golfer</th><th class="r">Rounds</th><th class="r">Avg gross</th><th class="r">Avg net</th>${hasBonus ? '<th class="r">Bonus</th>' : ''}<th class="r">Score</th></tr></thead><tbody>
-    ${rows.map(r => `<tr><td class="place">${r.rank}</td><td class="who"><a href="#/golfer/${r.gid}" style="text-decoration:none">${esc(gname(r.gid))}</a></td><td class="r">${r.n}</td><td class="r">${fmt(r.ag)}</td><td class="r">${fmt(r.an)}</td>${hasBonus ? `<td class="r">${r.tb ? '−' + fmt(r.tb) : '0'}</td>` : ''}<td class="r"><span class="cell ${r.rank === 1 ? 'win' : ''}">${fmt(r.score)}</span></td></tr>`).join('')}
-    ${!withMissing ? '' : l.golferIds.filter(g => !members.some(r => r.gid === g)).map(g => `<tr><td class="place">—</td><td class="who">${esc(gname(g))}</td><td class="r">0</td><td class="r">—</td><td class="r">—</td>${hasBonus ? '<td class="r">—</td>' : ''}<td class="r"><span class="cell">—</span></td></tr>`).join('')}
+  const { members, subs } = standings(l);
+  const tbl = (rows, withMissing) => `<div class="card flush scroll"><table class="card-table"><thead><tr><th>#</th><th>Golfer</th><th class="r">Rounds</th><th class="r">Avg gross</th><th class="r">Score</th></tr></thead><tbody>
+    ${rows.map(r => `<tr><td class="place">${r.rank}</td><td class="who"><a href="#/golfer/${r.gid}" style="text-decoration:none">${esc(gname(r.gid))}</a></td><td class="r">${r.n}</td><td class="r">${fmt(r.ag)}</td><td class="r"><span class="cell ${r.rank === 1 ? 'win' : ''}">${fmt(r.score)}</span></td></tr>`).join('')}
+    ${!withMissing ? '' : l.golferIds.filter(g => !members.some(r => r.gid === g)).map(g => `<tr><td class="place">—</td><td class="who">${esc(gname(g))}</td><td class="r">0</td><td class="r">—</td><td class="r"><span class="cell">—</span></td></tr>`).join('')}
   </tbody></table></div>`;
   return `${back('#/leagues', 'Leagues')}
-  <div class="pagehead"><div><h1>${esc(l.name)}</h1><p class="sub meta">${esc(FORMATS[l.format].name)} · ${l.holes} holes · ${l.rules.hcpMode === 'net' ? 'Net' : 'Gross'}${hasBonus ? ` · Bonus ${l.bonus.map(b => '−' + b).join(' ')}` : ''} · ${done} of ${ms.length} weeks played</p></div></div>
-  <div class="section" style="margin-top:0"><div class="head"><h2>Standings</h2><span class="small muted">Score is the average final net. Lowest wins</span></div>
+  <div class="pagehead"><div><h1>${esc(l.name)}</h1><p class="sub meta">${esc(FORMATS[l.format].name)} · ${l.holes} holes · ${l.rules.hcpMode === 'net' ? 'Net' : 'Gross'} · ${done} of ${ms.length} weeks played</p></div></div>
+  <div class="section" style="margin-top:0"><div class="head"><h2>Standings</h2><span class="small muted">Score is the average net. Lowest wins</span></div>
     ${tbl(members, true)}
     ${subs.length ? `<div class="section" style="margin-top:24px"><div class="head"><h3>Subs</h3></div>${tbl(subs, false)}</div>` : ''}</div>
   <div class="section"><div class="head"><h2>Schedule</h2></div><div class="list">${ms.map(m => {
@@ -664,7 +660,7 @@ window.addWeek = id => commit(st => {
   const l = st.leagues.find(x => x.id === id); const ms = st.matches.filter(m => m.leagueId === id); const w = ms.length + 1;
   const groups = l.format === 'stroke' ? l.golferIds.map(g => [g]) : l.pairing === 'fixed' && ms[0] ? ms[0].teams.map(t => t.players.map(p => p.for || p.gid)) : rotation(l.golferIds, l.size, 1)[0];
   l.weeks = w;
-  st.matches.push({ id: uid('m'), leagueId: id, week: w, name: `Week ${w}`, date: addDays(l.start, 7 * (w - 1)), format: l.format, holes: l.holes, rules: clone(l.rules), bonus: [...(l.bonus || [])], teams: makeMatchTeams(groups), done: false, shortRule: 'rotate' });
+  st.matches.push({ id: uid('m'), leagueId: id, week: w, name: `Week ${w}`, date: addDays(l.start, 7 * (w - 1)), format: l.format, holes: l.holes, rules: clone(l.rules), bonus: [], teams: makeMatchTeams(groups), done: false, shortRule: 'rotate' });
 }, 'Week added');
 window.deleteLeague = id => {
   const l = S.leagues.find(x => x.id === id); if (!l) return;
@@ -831,7 +827,6 @@ function settings() {
       <label class="field"><span>Default holes</span>${sel('holes', [[9, '9 holes'], [18, '18 holes']])}</label>
       <label class="field"><span>Default scoring</span>${sel('hcpMode', [['net', 'Net (with handicaps)'], ['gross', 'Gross']])}</label>
       <label class="field"><span>Handicap decimals</span>${sel('rounding', [['exact', 'Keep decimals'], ['round', 'Round to whole strokes']])}</label>
-      <label class="field"><span>Placement bonus strokes</span><input class="input mono" ${dis} value="${esc((s.bonus || []).join(', '))}" onchange="setSetting('bonus',this.value)"></label>
     </div>
     <div class="card stack" style="gap:16px"><h2>Handicap allowances</h2><p class="small sub">How each format turns golfers' handicaps into strokes. Defaults follow the World Handicap System; 3-person scramble has no official number. New matches copy these, so finished rounds never change</p>
       <div class="fields">
@@ -849,7 +844,6 @@ window.setSetting = (path, v) => commit(st => {
   const s = st.settings, p = path.split('.');
   if (p[0] === 'scramble') { s.scramble[p[1]][Number(p[2])] = Math.max(0, Math.min(100, parseFloat(v) || 0)); return; }
   if (['holes', 'bestball', 'stroke'].includes(p[0])) s[p[0]] = Math.max(0, parseFloat(v) || 0);
-  else if (p[0] === 'bonus') s.bonus = parseBonus(v);
   else s[p[0]] = String(v).trim() || DEFAULT_SETTINGS[p[0]];
 }, 'Saved');
 window.unlock = async e => {
