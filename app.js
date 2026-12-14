@@ -458,7 +458,52 @@ function draftTeams(d) {
   d.golfers.forEach(id => { const t = d.assign[id]; if (t != null) teams[t].push(id); });
   return teams.filter(t => t.length);
 }
+/* Fairest teams: try every reasonable split and keep the one where the teams' handicaps,
+   worked out with the chosen format's own allowance (and team size), are closest together.
+   Uneven teams (2 v 3) work the same way: each team's allowance depends on its size,
+   so matching the final team handicaps is what makes the teams even. */
+function teamStrength(format, holes, ids) {
+  const R = { ...rulesFrom(S.settings), hcpMode: 'net', rounding: 'exact' };
+  if (format === 'bestball') return ids.reduce((a, id) => a + (Number(G(id)?.hcp) || 0) * holeF(holes) * R.bestball / 100, 0) / Math.max(ids.length, 1);
+  const m = { format, holes, rules: R, done: false, teams: [] };
+  return teamCalc(m, { players: ids.map(gid => ({ gid })), gross: null }).hcp;
+}
+function fairCost(format, holes, teams) {
+  const h = teams.map(t => teamStrength(format, holes, t));
+  const mean = h.reduce((a, b) => a + b, 0) / h.length;
+  return { h, spread: Math.max(...h) - Math.min(...h), cost: (Math.max(...h) - Math.min(...h)) * 1000 + h.reduce((a, x) => a + (x - mean) ** 2, 0) };
+}
+const splitKey = teams => teams.map(t => [...t].sort().join(',')).sort().join('|');
+function fairestOptions(ids, size, format, holes) {
+  const sizes = teamSizes(ids.length, size);
+  if (sizes.length < 2) return [chunk(ids, sizes)];
+  const found = new Map();
+  const climb = start => {
+    let teams = start.map(t => [...t]), best = fairCost(format, holes, teams).cost, improved = true;
+    while (improved) {
+      improved = false;
+      for (let a = 0; a < teams.length; a++) for (let b = a + 1; b < teams.length; b++)
+        for (let i = 0; i < teams[a].length; i++) for (let j = 0; j < teams[b].length; j++) {
+          [teams[a][i], teams[b][j]] = [teams[b][j], teams[a][i]];
+          const c = fairCost(format, holes, teams).cost;
+          if (c < best - 1e-9) { best = c; improved = true; } else [teams[a][i], teams[b][j]] = [teams[b][j], teams[a][i]];
+        }
+    }
+    found.set(splitKey(teams), { teams, cost: best });
+  };
+  climb(chunk(ids, sizes));
+  for (let r = 0; r < 150; r++) climb(chunk(shuffle(ids), sizes));
+  const all = [...found.values()].sort((a, b) => a.cost - b.cost);
+  return all.filter(x => x.cost <= all[0].cost + 1e-6).map(x => x.teams);
+}
 function autoAssign(d, how) {
+  if (how === 'balance' && d.format !== 'stroke' && d.golfers.length > 2) {
+    const opts = fairestOptions(d.golfers, d.size, d.format, d.holes);
+    d.fairTurn = how === 'balance' && d.fairAgain ? (d.fairTurn || 0) + 1 : 0; d.fairAgain = false;
+    const pick = opts[d.fairTurn % opts.length];
+    d.fairCount = opts.length;
+    d.assign = {}; pick.forEach((g, i) => g.forEach(id => { d.assign[id] = i; })); return;
+  }
   const groups = how === 'shuffle' ? chunk(shuffle(d.golfers), teamSizes(d.golfers.length, d.size)) : balanced(d.golfers, d.size);
   d.assign = {}; groups.forEach((g, i) => g.forEach(id => { d.assign[id] = i; }));
 }
@@ -470,6 +515,17 @@ function formatPicker(d) {
   return `<div class="opts" role="group" aria-label="Format">${Object.entries(FORMATS).map(([k, f]) => `<button type="button" class="opt" aria-pressed="${d.format === k}" onclick="setDraft('format','${k}')"><b>${f.name}</b><span>${f.blurb}</span></button>`).join('')}</div>`;
 }
 const seg = (key, opts, val) => `<div class="seg" role="group">${opts.map(([v, l]) => `<button type="button" aria-pressed="${String(val) === String(v)}" onclick="setDraft('${key}',${JSON.stringify(v).replace(/"/g, "'")})">${l}</button>`).join('')}</div>`;
+function fairnessLine(d, teams) {
+  if (d.format === 'stroke' || teams.length < 2) return '';
+  const { h, spread } = fairCost(d.format, d.holes, teams);
+  const sizes = teams.map(t => t.length), uneven = Math.max(...sizes) !== Math.min(...sizes);
+  const what = d.format === 'bestball' ? 'Average handicap per golfer' : 'Team handicaps';
+  let note = spread < 0.005 ? 'Dead even' : `${fmt(spread)} stroke${spread === 1 ? '' : 's'} apart`;
+  if (d.fairCount > 1) note += ` · ${d.fairCount} equally fair splits, tap Fairest teams again for another`;
+  const warn = uneven && d.format === 'bestball' ? '<p class="small err" style="margin-top:4px">In best ball the bigger team has more balls to pick from, so uneven teams favor it. Scramble or alternate shot handle uneven teams better</p>'
+    : uneven ? `<p class="small muted" style="margin-top:4px">The ${Math.max(...sizes)}-golfer team's allowance already accounts for its extra golfer, so matching team handicaps keeps it fair</p>` : '';
+  return `<div style="margin-top:4px"><p class="small"><span class="sub">${what}</span> <span class="mono">${h.map(x => fmt(x)).join(' · ')}</span> <span class="muted">· ${note}</span></p>${warn}</div>`;
+}
 function teamPreview(d, rulesObj) {
   const teams = draftTeams(d);
   if (!teams.length) return '';
@@ -480,7 +536,7 @@ function teamPreview(d, rulesObj) {
       <div>${t.map(id => `<div class="who-row"><div class="grow">${esc(gname(id))} <span class="mono muted small">${fmt(G(id)?.hcp)}</span></div>
         ${d.format === 'stroke' ? '' : `<select class="input" style="height:36px;width:auto;font-size:14px" aria-label="Team for ${esc(gname(id))}" onchange="moveGolfer('${id}',this.value)">${teams.map((_, j) => `<option value="${j}" ${j === i ? 'selected' : ''}>Team ${LETTERS[j]}</option>`).join('')}<option value="${teams.length}">New team</option></select>`}</div>`).join('')}</div>
       <div class="math">${esc(c.math)}</div></div>`;
-  }).join('')}</div>`;
+  }).join('')}</div>${fairnessLine(d, teams)}`;
 }
 function newMatch() {
   if (!ui.draft || ui.draft.kind !== 'match') ui.draft = freshDraft('match');
@@ -501,7 +557,7 @@ function newMatch() {
     </div>
     <div class="card stack" style="gap:12px">
       <div class="row"><h2>${d.format === 'stroke' ? 'Lineup' : 'Teams'}</h2><span class="spacer"></span>
-        ${d.format === 'stroke' ? '' : `<button class="btn sm" ${sel < 2 ? 'disabled' : ''} onclick="assign('balance')">${icon('scale')}Balance by handicap</button><button class="btn sm" ${sel < 2 ? 'disabled' : ''} onclick="assign('shuffle')">${icon('shuffle')}Random</button>`}</div>
+        ${d.format === 'stroke' ? '' : `<button class="btn sm" ${sel < 2 ? 'disabled' : ''} onclick="assign('balance')">${icon('scale')}Fairest teams</button><button class="btn sm" ${sel < 2 ? 'disabled' : ''} onclick="assign('shuffle')">${icon('shuffle')}Random</button>`}</div>
       ${sel < 2 ? '<p class="hint">Pick at least 2 golfers</p>' : teamPreview(d, R)}
     </div>
     <div class="row"><label class="field" style="flex:1;min-width:200px"><span>Name <span class="muted" style="font-weight:400">(optional)</span></span><input class="input" placeholder="Match · ${esc(dateLabel(d.date))}" value="${esc(d.name)}" oninput="ui.draft.name=this.value"></label>
@@ -511,8 +567,8 @@ function newMatch() {
 }
 window.toggleGolfer = id => { const d = D(); d.golfers = d.golfers.includes(id) ? d.golfers.filter(x => x !== id) : [...d.golfers, id]; if (!d.weeksTouched) d.weeks = null; if (d.kind === 'match' || d.pairing === 'fixed') autoAssign(d, 'balance'); render(); };
 window.setDraft = (k, v) => { const d = D(); d[k] = v; if (k === 'format') { d.size = FORMATS[v].sizes[0]; } if (['format', 'size', 'pairing'].includes(k) && d.golfers.length) autoAssign(d, 'balance'); if (k === 'size' || k === 'format' || k === 'pairing') d.weeks = null; render(); };
-window.assign = how => { autoAssign(D(), how); render(); };
-window.moveGolfer = (id, t) => { const d = D(); d.assign[id] = Number(t); const teams = draftTeams(d); d.assign = {}; teams.forEach((g, i) => g.forEach(x => { d.assign[x] = i; })); render(); };
+window.assign = how => { if (how === 'balance') D().fairAgain = true; autoAssign(D(), how); render(); };
+window.moveGolfer = (id, t) => { const d = D(); d.fairCount = 0; d.assign[id] = Number(t); const teams = draftTeams(d); d.assign = {}; teams.forEach((g, i) => g.forEach(x => { d.assign[x] = i; })); render(); };
 const parseBonus = s => String(s).split(/[,\s]+/).map(Number).filter(x => !isNaN(x) && x >= 0).slice(0, 26);
 window.createMatch = () => {
   const d = D(), teams = d.format === 'stroke' ? d.golfers.map(id => [id]) : draftTeams(d);
@@ -560,7 +616,7 @@ function newLeague() {
       ${seg('pairing', [['rotate', 'New partners each week'], ['fixed', 'Same teams all season']], d.pairing)}
       <p class="small sub">${d.pairing === 'rotate' ? (perfect ? `With ${n} golfers in pairs, ${n - 1} weeks gives everyone every partner exactly once.` : 'Partners are mixed each week so repeats are as rare as possible.') : 'Teams stay together all season. Balance them or move golfers between teams.'}</p>
       ${uneven && n ? `<p class="small err">${n} golfers don't split evenly into teams of ${d.size}, so some teams will have ${Math.max(...sizes)}</p>` : ''}
-      ${d.pairing === 'fixed' && n >= 2 ? `<div class="row"><button class="btn sm" onclick="assign('balance')">${icon('scale')}Balance by handicap</button><button class="btn sm" onclick="assign('shuffle')">${icon('shuffle')}Random</button></div>${teamPreview(d, R)}` : ''}
+      ${d.pairing === 'fixed' && n >= 2 ? `<div class="row"><button class="btn sm" onclick="assign('balance')">${icon('scale')}Fairest teams</button><button class="btn sm" onclick="assign('shuffle')">${icon('shuffle')}Random</button></div>${teamPreview(d, R)}` : ''}
     </div>`}
     <div class="row"><button class="btn primary lg" ${n < 2 ? 'disabled' : ''} onclick="createLeague()">Create league</button><a class="btn quiet" href="#/leagues">Cancel</a>${n < 2 ? '<span class="hint">Pick at least 2 golfers</span>' : ''}</div>
   </div>`;
