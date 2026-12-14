@@ -1,26 +1,36 @@
 # Sim Golf League
 
-Scoring tracker for a 9-hole simulator golf league: 8 golfers plus subs, 2-man alternate shot, one match per week.
+The sim golf league's scoring app (same app as McClurg Golf Sim): a saved list of golfers, one-off matches, and leagues with weekly matchups. Installable as an app (PWA).
 
-- **Roster:** golfers and subs with 18-hole course handicaps
-- **Schedule:** 7-week round robin, so every golfer partners every other golfer once
-- **Scores:** enter team gross; net uses the exact (unrounded) team handicap
-- **Weekly placement bonus:** 1st −4, 2nd −3, 3rd −2, 4th −1 off that week's net. Ties share the better place.
-- **Leaderboard:** totals and averages per golfer, ranked by average final net (net minus bonus)
+## How it works
+- **Golfers:** name, 18-hole course handicap and every round they've played. Nine-hole rounds use half the handicap.
+- **New match:** pick golfers, a format, 9 or 18 holes and net or gross scoring. The app makes teams by handicap or at random, and you can move golfers between teams.
+- **New league:** set the rules once and get a weekly schedule, with new partners each week or the same teams all season. Each week is a match, and standings rank golfers by **Score**, their average final net (lowest wins).
+- **Formats:** alternate shot, scramble (2–4 golfers), best ball (2–4) and stroke play.
+- **Handicap allowances** (World Handicap System defaults, editable in Settings):
+  - Alternate shot: 60% low + 40% high, or 50% of combined
+  - Scramble: 2 golfers 35/15, 4 golfers 25/20/15/10, 3 golfers 30/20/10 (no official number)
+  - Best ball: 85% of each golfer's handicap
+  - Stroke play: 95%
+- **Placement bonus** (optional): strokes off net by finish, e.g. 4, 3, 2, 1.
 
-## Handicaps
-- 9 holes: each golfer's 18-hole course handicap is halved
-- Team allowance (WHS Appendix C): 60% of the low handicap + 40% of the high (Greensomes / Chapman), or 50% of combined for straight alternate shot
+## Who can change what
+- **Anyone:** start matches and leagues, enter scores, swap in a sub, finish a match.
+- **Admin password:** golfers and handicaps, settings, renaming leagues and adding weeks, reopening finished matches, deleting.
+
+The server enforces these rules too (`api/_rules.js`), so they can't be bypassed from the browser.
 
 ## Data
-- Published league data lives in **Vercel Blob** (store `golf-league-data`) and is served by `api/league.js`.
-  - `GET /api/league` returns the latest league JSON.
-  - `PUT /api/league` publishes and needs the `x-admin-pin` header to match the `ADMIN_PIN` env var.
-  - The last 30 published versions are kept in the store as history.
-- `data.json` is the fallback used only if the API has nothing published yet.
-- **Admin:** open the site with `#admin`. Every change auto-publishes about 1 second later after a one-time PIN entry. The bar shows **● Live** once everyone can see it.
-- Visitors' apps pull new scores when opened, when brought back to the foreground, every 30 seconds while open, and on **↻ Refresh**.
+All data is one JSON document in Vercel Blob, read and written by `api/state.js`. Every save is a new version, and the last 50 are kept as history. Saves carry a revision number, so if two people save at once, the second save is replayed on top of the first.
 
-## App (PWA)
-- Installable: on iPhone use Safari's Share > **Add to Home Screen**; on Android, Chrome's **Install app**.
-- `sw.js` is network-first, so a saved copy is used only when offline. Bump `VERSION` in `sw.js` if you add files to the app.
+## Setup (Vercel)
+1. Connect a Blob store to the project (this sets `BLOB_READ_WRITE_TOKEN`).
+2. The admin password is the `ADMIN_PIN` environment variable (or `ADMIN_PASSWORD` if set).
+3. Moving from the old app: until the first admin save, the app reads the old league from `api/league` (read-only) and converts it, keeping every golfer, sub, week, score and locked team handicap. The first admin unlock saves it in the new format.
+
+## Files
+- `index.html`: layout and styles
+- `app.js`: the app
+- `api/`: storage, password check and permission rules
+- `sw.js`: offline support
+- `manifest.webmanifest`, `icons/`: install as an app
