@@ -33,3 +33,10 @@ All data is one JSON document in Vercel Blob, read and written by `api/state.js`
 - `api/`: storage, password check and permission rules
 - `sw.js`: offline support
 - `manifest.webmanifest`, `icons/`: install as an app
+
+## GSPro live scoring
+GSPro has no score API, so a connector on the sim PC reads GSPro's own log (`%USERPROFILE%\AppData\LocalLow\GSPro\GSPro\output_log.txt`, or `Player.log`) and sends the current round's scoring lines to `POST /api/gspro` every few seconds. `api/_gspro.js` turns them into final hole scores per GSPro player and fills in the match linked in Settings (`settings.gspro`).
+- **Set up:** unlock Settings, then **Download GSPro connector** on the sim PC and double-click it. It's a single `.cmd` (batch header + PowerShell) with this site's address and admin password in it.
+- **Per match:** on the match page, **Use GSPro for this match**, then map GSPro players 1, 2, 3… to teams (or golfers, for best ball).
+- **Scoring rules:** GSPro's line `strokes: K  Previous Score: S` is a running score of S + K. After "Hole out" or a gimme, the next line is that player's final for the hole. A negative stroke count reopens the hole (mulligan or pick-up). In team modes, a team's hole comes from whichever partner finished first.
+- This is unofficial and reads GSPro's log, so a GSPro update could change it. Manual score entry always works as a fallback.

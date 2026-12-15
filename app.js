@@ -217,6 +217,7 @@ function rotation(ids, size, weeks) {
 }
 const makeMatchTeams = groups => groups.map(ids => ({ id: uid('t'), players: ids.map(gid => ({ gid, gross: null })), gross: null }));
 
+const GSPRO_RELEVANT = 'ActivePlayer:|Selected Course:|Hole out|Gimmie distance|AllPlayersHoledOut|Round Is Complete|End Round Button Click|Updating teammate score|Skipping hole|counted on wrong hole';
 // ---------- sync ----------
 const API = 'api/state';
 // Converts the league saved by the old app (api/league) into this app's format.
@@ -306,6 +307,8 @@ async function poll() {
 }
 document.addEventListener('visibilitychange', poll);
 setInterval(poll, 20000);
+// While a GSPro-linked match is open, check for new holes every 6 seconds
+setInterval(() => { const r = route(), lk = S.settings.gspro; if (r.path === 'match' && lk && lk.matchId === r.id) poll(); }, 6000);
 
 // ---------- routing ----------
 const NAV = [['#/', 'Home', 'home'], ['#/matches', 'Matches', 'flag'], ['#/leagues', 'Leagues', 'trophy'], ['#/golfers', 'Golfers', 'users'], ['#/settings', 'Settings', 'sliders']];
@@ -427,8 +430,55 @@ function matchView(id) {
       <div class="row">${locked ? '<span class="tag ok">Final</span>' : ''}</div></div>
     ${ranked ? `<div class="section" style="margin-top:0"><div class="head"><h2>${locked ? 'Results' : 'Standings so far'}</h2></div>${resultsTable(m, ranked)}</div>` : ''}
     <div class="section" ${ranked ? '' : 'style="margin-top:0"'}><div class="head"><h2>Scores</h2><span class="small muted">${esc(f.blurb)}</span></div><div class="grid2">${cards}</div></div>
+    ${scorecard(m)}
+    ${gsproCard(m)}
     <div class="section row no-print">${actions}<span class="spacer"></span>${isAdmin() ? `<button class="btn danger" onclick="deleteMatch('${m.id}')">${icon('trash')}Delete match</button>` : ''}</div>`;
 }
+// ---------- GSPro live scoring ----------
+// The connector on the sim PC reads GSPro's log and sends it to /api/gspro, which fills in
+// hole scores for the match linked here (settings.gspro). Holes live on team.holes (or each
+// golfer's holes in best ball) and the gross is their total.
+const gsLink = () => S.settings.gspro || null;
+const holesOf = x => x && x.holes ? Object.keys(x.holes).map(Number) : [];
+function scorecard(m) {
+  const rows = [];
+  m.teams.forEach((t, i) => {
+    const label = m.format === 'stroke' ? gname(t.players[0]?.gid) : 'Team ' + LETTERS[i];
+    if (m.format === 'bestball') t.players.forEach(p => rows.push({ label: gname(p.gid), sub: label, src: p }));
+    else rows.push({ label, sub: m.format === 'stroke' ? '' : t.players.map(p => gname(p.gid).split(' ')[0]).join(' & '), src: t });
+  });
+  const holes = [...new Set(rows.flatMap(r => holesOf(r.src)))].sort((a, b) => a - b);
+  if (!holes.length) return '';
+  const lk = gsLink(), live = lk && lk.matchId === m.id && !m.done;
+  return `<div class="section"><div class="head"><h2>Scorecard</h2><span class="small muted">${live ? `Live from GSPro${lk.lastAt ? ' · updated ' + new Date(lk.lastAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : ''}` : 'From GSPro'}</span></div>
+    <div class="card flush scroll"><table class="card-table"><thead><tr><th>${m.format === 'bestball' ? 'Golfer' : m.format === 'stroke' ? 'Golfer' : 'Team'}</th>${holes.map(h => `<th class="c">${h}</th>`).join('')}<th class="r">Total</th><th class="r">Thru</th></tr></thead><tbody>
+    ${rows.map(r => { const hs = r.src.holes || {}; const n = holesOf(r.src).length; return `<tr><td class="who">${esc(r.label)}${r.sub ? `<small>${esc(r.sub)}</small>` : ''}</td>${holes.map(h => `<td class="c">${hs[h] ?? '<span class="muted">·</span>'}</td>`).join('')}<td class="r"><b>${n ? Object.values(hs).reduce((a, b) => a + b, 0) : '—'}</b></td><td class="r">${n}${n < m.holes ? '' : ''}</td></tr>`; }).join('')}
+    </tbody></table></div></div>`;
+}
+function gsproTargets(m) {
+  if (m.format === 'bestball') return m.teams.flatMap((t, i) => t.players.map((p, j) => ({ v: `t${i}.${j}`, label: `${gname(p.gid)} (Team ${LETTERS[i]})` })));
+  return m.teams.map((t, i) => ({ v: 't' + i, label: m.format === 'stroke' ? gname(t.players[0]?.gid) : `Team ${LETTERS[i]} · ${t.players.map(p => gname(p.gid).split(' ')[0]).join(' & ')}` }));
+}
+function gsproDefaultSlots(m) { const tg = gsproTargets(m); const n = Math.max(tg.length, m.teams.reduce((a, t) => a + t.players.length, 0)); return Array.from({ length: n }, (_, i) => tg[i]?.v || ''); }
+function gsproCard(m) {
+  if (m.done || !isAdmin()) {
+    const lk = gsLink();
+    return lk && lk.matchId === m.id && !m.done ? `<p class="small muted section" style="margin-top:16px">Scores for this match come in live from GSPro</p>` : '';
+  }
+  const lk = gsLink(), linked = lk && lk.matchId === m.id, other = lk && lk.matchId && !linked ? S.matches.find(x => x.id === lk.matchId) : null;
+  if (!linked) return `<div class="section no-print"><div class="card row"><div style="flex:1;min-width:220px"><h3>Score from GSPro</h3><p class="small sub">Hole scores fill in live while you play, as long as the GSPro connector is running on the sim PC (see Settings)${other && !other.done ? `. This moves live scoring off ${esc(matchTitle(other))}` : ''}</p></div><button class="btn" onclick="linkGspro('${m.id}')">Use GSPro for this match</button></div></div>`;
+  const tg = gsproTargets(m), slots = lk.slots || [];
+  return `<div class="section no-print"><div class="card stack" style="gap:12px">
+    <div class="row"><h3 style="flex:1">GSPro live scoring is on</h3><button class="btn sm" onclick="unlinkGspro()">Turn off</button></div>
+    <p class="small sub">In GSPro, add players in this order. Each one's hole scores go where it says. ${m.format === 'scramble' || m.format === 'alt' ? 'If you enter a team as one GSPro player, map it once; if each golfer is their own GSPro player, map all of them to the team.' : ''}</p>
+    <div class="stack" style="gap:8px">${slots.map((v, i) => `<label class="row small" style="gap:12px"><span class="mono" style="width:96px">GSPro player ${i + 1}</span>
+      <select class="input" style="height:40px;max-width:360px" onchange="setGsproSlot(${i},this.value)"><option value="" ${!v ? 'selected' : ''}>Not in this match</option>${tg.map(t => `<option value="${t.v}" ${t.v === v ? 'selected' : ''}>${esc(t.label)}</option>`).join('')}</select></label>`).join('')}</div>
+    <p class="small muted">${lk.lastAt ? `Last update from GSPro ${new Date(lk.lastAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}${lk.course ? ' · ' + esc(lk.course.replace(/_gsp$/, '').replace(/_/g, ' ')) : ''}` : 'Waiting for the first hole from GSPro'}</p>
+  </div></div>`;
+}
+window.linkGspro = id => { const m = S.matches.find(x => x.id === id); commit(st => { st.settings.gspro = { matchId: id, slots: gsproDefaultSlots(m) }; }, 'GSPro live scoring on'); };
+window.unlinkGspro = () => commit(st => { delete st.settings.gspro; }, 'GSPro live scoring off');
+window.setGsproSlot = (i, v) => commit(st => { const g = st.settings.gspro; if (g) { g.slots = [...(g.slots || [])]; g.slots[i] = v; } });
 const num = v => { const n = parseInt(v, 10); return isNaN(n) ? null : n; };
 const findM = (st, id) => st.matches.find(x => x.id === id);
 window.setTeamGross = (id, ti, v) => commit(st => { const m = findM(st, id); if (m && !m.done) m.teams[ti].gross = num(v); });
@@ -442,6 +492,7 @@ window.finishMatch = id => commit(st => {
   const m = findM(st, id); if (!m) return;
   m.hcps = {}; m.teams.forEach(t => t.players.forEach(p => { m.hcps[p.gid] = Number(G(p.gid)?.hcp) || 0; }));
   m.done = true;
+  if (PASS && st.settings.gspro && st.settings.gspro.matchId === id) delete st.settings.gspro;
 }, 'Match finished');
 window.reopenMatch = id => commit(st => { const m = findM(st, id); if (m) { m.done = false; delete m.hcps; } }, 'Reopened');
 window.deleteMatch = id => {
@@ -836,6 +887,12 @@ function settings() {
       </div>
       ${[2, 3, 4].map(n => `<div class="stack" style="gap:6px"><span class="small" style="font-weight:500">Scramble, ${n} golfers <span class="muted" style="font-weight:400">(lowest handicap first)</span></span><div class="row" style="gap:8px">${(s.scramble[n] || []).map((v, i) => `<div style="width:84px">${pct(`scramble.${n}.${i}`, v)}</div>`).join('')}<span class="small muted">%</span></div></div>`).join('')}
     </div>
+    <div class="card stack" style="gap:12px"><h2>GSPro live scoring</h2>
+      <p class="small sub">A small program on the sim PC reads GSPro's log and sends each player's hole scores here as they finish. Turn it on for a match from that match's page</p>
+      ${ad ? `<ol class="small" style="margin:0;padding-left:20px;display:grid;gap:4px"><li>On the sim PC, download the connector below and save it anywhere, like the Desktop</li><li>Double-click it. If Windows warns about it, choose More info, then Run anyway</li><li>Leave its window open while you play. It shows each update it sends</li></ol>
+        <div><button class="btn primary" onclick="downloadConnector()">Download GSPro connector</button></div>
+        <p class="hint">It has this site's admin password in it, so keep it on the sim PC</p>` : '<p class="hint">An admin downloads the connector after unlocking</p>'}
+    </div>
     <div class="card row"><div style="flex:1"><h3>Backup</h3><p class="small sub">Download everything as one file</p></div><button class="btn" onclick="downloadBackup()">Download</button>${ad ? `<button class="btn" onclick="document.getElementById('restore').click()">Restore</button><input id="restore" type="file" accept="application/json" hidden onchange="restore(this)">` : ''}</div>
     <p class="sync">${ui.lastSync ? 'Synced ' + ui.lastSync.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : ui.error ? 'Offline, showing saved copy' : ''} · rev ${REV}</p>
   </div>`;
@@ -860,6 +917,66 @@ window.unlock = async e => {
   render();
 };
 window.lockAdmin = () => { setPass(null); render(); toast('Locked'); };
+// The connector: one double-clickable .cmd (a batch header that runs the PowerShell below it),
+// so nothing needs installing on the sim PC. It sends only the scoring lines of the current round.
+window.downloadConnector = () => {
+  if (!PASS) return;
+  const site = location.origin, q = s => String(s).replace(/'/g, "''");
+  const ps = [
+    "<# : batch launcher",
+    "@echo off",
+    "title GSPro live scoring",
+    `powershell -NoProfile -ExecutionPolicy Bypass -Command "iex ((Get-Content -LiteralPath '%~f0') -join [char]10)"`,
+    "pause",
+    "goto :EOF",
+    ": end batch / begin powershell #>",
+    `$Site = '${q(site)}'`,
+    `$Pass = '${q(PASS)}'`,
+    `$Relevant = '${q(GSPRO_RELEVANT)}'`,
+    "$Dir = Join-Path $env:USERPROFILE 'AppData\\LocalLow\\GSPro\\GSPro'",
+    "function Get-GsproLog { Get-ChildItem -LiteralPath $Dir -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -in @('output_log.txt','Player.log') } | Sort-Object LastWriteTime -Descending | Select-Object -First 1 }",
+    "$buf = New-Object System.Collections.Generic.List[string]",
+    "$file = $null; $pos = 0; $carry = ''; $dirty = $false; $lastPost = [datetime]::MinValue; $waiting = $false",
+    "Write-Host \"GSPro live scoring for $Site\" -ForegroundColor Green",
+    "Write-Host 'Leave this window open while you play. Close it when you are done.'",
+    "while ($true) {",
+    "  $log = Get-GsproLog",
+    "  if (-not $log) { if (-not $waiting) { Write-Host \"Waiting for GSPro to start (looking in $Dir)\"; $waiting = $true }; Start-Sleep -Seconds 5; continue }",
+    "  $waiting = $false",
+    "  if ($file -ne $log.FullName) { $file = $log.FullName; $pos = 0; $carry = ''; $buf.Clear(); Write-Host \"Reading $file\" }",
+    "  if ($log.Length -lt $pos) { $pos = 0; $carry = ''; $buf.Clear(); Write-Host 'GSPro restarted' }",
+    "  if ($log.Length -gt $pos) {",
+    "    try {",
+    "      $fs = [System.IO.File]::Open($file, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]'ReadWrite, Delete')",
+    "      try { [void]$fs.Seek($pos, [System.IO.SeekOrigin]::Begin); $sr = New-Object System.IO.StreamReader($fs); $text = $sr.ReadToEnd(); $pos = $fs.Position } finally { $fs.Close() }",
+    "      $parts = ($carry + $text) -split \"\`r?\`n\"",
+    "      $carry = $parts[-1]",
+    "      for ($i = 0; $i -lt $parts.Length - 1; $i++) {",
+    "        $l = $parts[$i].Trim()",
+    "        if ($l -match '^Selected Course:') { $buf.Clear() }",
+    "        if ($l -match $Relevant) { $buf.Add($l); $dirty = $true }",
+    "      }",
+    "    } catch { Write-Host \"Could not read the GSPro log: $($_.Exception.Message)\" -ForegroundColor Yellow }",
+    "  }",
+    "  if ($dirty -and ((Get-Date) - $lastPost).TotalSeconds -ge 3) {",
+    "    $lastPost = Get-Date",
+    "    try {",
+    "      $body = @{ lines = $buf.ToArray() } | ConvertTo-Json -Compress",
+    "      $r = Invoke-RestMethod -Uri \"$Site/api/gspro\" -Method Post -Headers @{ 'x-admin-pass' = $Pass } -ContentType 'application/json; charset=utf-8' -Body $body -TimeoutSec 20",
+    "      $dirty = $false",
+    "      $when = (Get-Date).ToString('h:mm:ss tt')",
+    "      if (-not $r.linked) { Write-Host \"$when  GSPro is being read, but no match is set to score from GSPro. Turn it on from the match page\" -ForegroundColor Yellow }",
+    "      elseif ($r.changed) { Write-Host \"$when  Scores updated for $($r.match)\" -ForegroundColor Green }",
+    "      else { Write-Host \"$when  Up to date ($($r.match))\" }",
+    "    } catch { Write-Host \"Could not reach the site: $($_.Exception.Message). Will retry\" -ForegroundColor Yellow }",
+    "  }",
+    "  Start-Sleep -Seconds 1",
+    "}",
+  ].join('\r\n') + '\r\n';
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([ps], { type: 'application/octet-stream' }));
+  a.download = (S.settings.title || 'Golf').replace(/[^A-Za-z0-9]+/g, '-') + '-GSPro-Connector.cmd'; a.click();
+  toast('Connector downloaded');
+};
 window.downloadBackup = () => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(S, null, 2)], { type: 'application/json' })); a.download = `golf-sim-backup-${today()}.json`; a.click(); };
 window.restore = inp => {
   const f = inp.files[0]; if (!f) return; const rd = new FileReader();
